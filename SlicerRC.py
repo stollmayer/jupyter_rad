@@ -49,3 +49,19 @@ if mainWindow:
      mainWindow.showMaximized()
      # Also try to set it fullscreen (can toggle with F11)
      mainWindow.showFullScreen()  # Uncomment for true fullscreen
+
+# Navigate to the configured default module at startup.
+# The HomeModule key in Slicer.ini (Modules/HomeModule) is patched at build time
+# via the SLICER_DEFAULT_MODULE build-arg. A QTimer defers the call until after
+# the event loop is running, so all modules (including extensions) are ready.
+try:
+    _default_module = slicer.app.userSettings().value('Modules/HomeModule', 'Welcome')
+    if _default_module and _default_module.strip() and _default_module.strip() != 'Welcome':
+        def _select_default_module(_mod=_default_module.strip()):
+            try:
+                slicer.util.selectModule(_mod)
+            except Exception as _e:
+                print(f'[SlicerRC] Could not switch to default module "{_mod}": {_e}')
+        qt.QTimer.singleShot(500, _select_default_module)
+except Exception as _e:
+    print(f'[SlicerRC] Default module setup error: {_e}')

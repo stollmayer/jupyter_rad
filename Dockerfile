@@ -129,6 +129,8 @@ RUN set -eux; \
       xfce4-terminal \
       tigervnc-standalone-server \
       tigervnc-common \
+      xvfb \
+      wmctrl \
       websockify \
       firefox \
       gnome-themes-extra \
@@ -214,12 +216,16 @@ RUN set -eux; \
 # -------------------------
 # Jupyter + proxies (avoid conda solver)
 # -------------------------
+# Set INSTALL_VSCODE=false to skip VS Code (code-server) during development builds
+ARG INSTALL_VSCODE=true
 RUN set -eux; \
+    EXTRA_PIP=""; \
+    [ "${INSTALL_VSCODE}" = "true" ] && EXTRA_PIP="jupyter-vscode-proxy" || true; \
     pip install --no-cache-dir \
       "jupyterlab>=4,<5" \
       "jupyterhub>=4,<5" \
       "jupyter-server-proxy>=4,<5" \
-      jupyter-vscode-proxy \
+      ${EXTRA_PIP} \
       jupyter-remote-desktop-proxy
 
 # Replace the default xstartup with our custom one that auto-starts Slicer
@@ -239,45 +245,64 @@ RUN set -eux; \
 # -------------------------
 # R and IRkernel for Jupyter
 # -------------------------
-RUN set -eux; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends \
-      r-base \
-      r-base-dev \
-      libcurl4-openssl-dev \
-      libssl-dev \
-      libxml2-dev \
-      libfontconfig1-dev \
-      libharfbuzz-dev \
-      libfribidi-dev \
-      libfreetype6-dev \
-      libpng-dev \
-      libtiff5-dev \
-      libjpeg-dev \
-      ; \
-    rm -rf /var/lib/apt/lists/*
+# Set INSTALL_R=false to skip during development builds
+ARG INSTALL_R=true
+RUN if [ "${INSTALL_R}" = "true" ]; then \
+      set -eux; \
+      apt-get update; \
+      apt-get install -y --no-install-recommends \
+        r-base \
+        r-base-dev \
+        libcurl4-openssl-dev \
+        libssl-dev \
+        libxml2-dev \
+        libfontconfig1-dev \
+        libharfbuzz-dev \
+        libfribidi-dev \
+        libfreetype6-dev \
+        libpng-dev \
+        libtiff5-dev \
+        libjpeg-dev \
+        ; \
+      rm -rf /var/lib/apt/lists/*; \
+    fi
 
 # Install IRkernel and essential R packages
-RUN R -e "install.packages(c('IRkernel', 'tidyverse', 'data.table', 'ggplot2', 'devtools'), repos='https://cloud.r-project.org/')" && \
-    R -e "IRkernel::installspec(user = FALSE)"
+RUN if [ "${INSTALL_R}" = "true" ]; then \
+      R -e "install.packages(c('IRkernel', 'tidyverse', 'data.table', 'ggplot2', 'devtools'), repos='https://cloud.r-project.org/')" && \
+      R -e "IRkernel::installspec(user = FALSE)"; \
+    fi
 
 # -------------------------
 # code-server (web VS Code backend)
 # -------------------------
-RUN set -eux; \
-    curl -fsSL https://code-server.dev/install.sh | sh
-
 ENV CODE_SERVER_EXTENSIONS_DIR=/opt/code-server/extensions
-RUN set -eux; \
-    mkdir -p "${CODE_SERVER_EXTENSIONS_DIR}"; \
-    code-server --extensions-dir "${CODE_SERVER_EXTENSIONS_DIR}" --install-extension ms-python.python; \
-    code-server --extensions-dir "${CODE_SERVER_EXTENSIONS_DIR}" --install-extension ms-toolsai.jupyter
+RUN if [ "${INSTALL_VSCODE}" = "true" ]; then \
+      set -eux; \
+      curl -fsSL https://code-server.dev/install.sh | sh; \
+      mkdir -p "${CODE_SERVER_EXTENSIONS_DIR}"; \
+      code-server --extensions-dir "${CODE_SERVER_EXTENSIONS_DIR}" --install-extension ms-python.python; \
+      code-server --extensions-dir "${CODE_SERVER_EXTENSIONS_DIR}" --install-extension ms-toolsai.jupyter; \
+    fi
 
 # -------------------------
 # 3D Slicer install (stable release)
 # -------------------------
 ARG SLICER_URL="https://download.slicer.org/download?os=linux&stability=release"
 ARG LOCAL_SLICER_FOLDER=""
+# Comma- or space-separated list of extension names from the Slicer Extensions Catalog
+# e.g. SLICER_EXTENSIONS="SlicerIGT SlicerOpenCV"
+ARG SLICER_EXTENSIONS=""
+# Path to a folder (in the build context) containing local .py scripted modules.
+# Defaults to the repo's 'local-modules/' directory (always present, starts empty).
+# Drop your .py files into that folder, or point to a different folder at build time:
+#   --build-arg LOCAL_MODULES_FOLDER=./my-modules
+# The folder MUST exist in the build context.
+ARG LOCAL_MODULES_FOLDER="local-modules"
+# Name of the Slicer module to navigate to automatically on every Slicer startup
+# Must match the module's exact name as shown in the Modules menu (case-sensitive)
+# e.g. SLICER_DEFAULT_MODULE=CADSWholeBodyCTSeg
+ARG SLICER_DEFAULT_MODULE=""
 
 # Copy local Slicer if provided
 RUN mkdir -p /tmp/local_slicer_temp
@@ -355,6 +380,32 @@ RUN set -eux; \
     chown -R "${NB_UID}:${NB_GID}" "${HOME}/Desktop"
 
 # -------------------------
+# Local scripted modules (single .py files placed into Slicer's scripted modules dir)
+# -------------------------
+# Copy the user-supplied modules folder; falls back to a single placeholder file
+# when LOCAL_MODULES_FOLDER is not set so that the COPY instruction never fails.
+RUN mkdir -p /tmp/local_modules_temp
+COPY ${LOCAL_MODULES_FOLDER} /tmp/local_modules_temp/
+
+RUN set -eux; \
+    py_count=$(find /tmp/local_modules_temp -maxdepth 3 -name '*.py' 2>/dev/null | wc -l); \
+    if [ "${py_count}" -gt 0 ]; then \
+      echo "[local-modules] Found ${py_count} Python module file(s) to install."; \
+      slicer_modules_dir="$(find /opt/Slicer/lib -maxdepth 2 -type d -name 'qt-scripted-modules' | head -1)"; \
+      if [ -z "${slicer_modules_dir}" ]; then \
+        echo "ERROR: Could not find Slicer's qt-scripted-modules directory under /opt/Slicer/lib"; \
+        exit 1; \
+      fi; \
+      echo "[local-modules] Copying modules to ${slicer_modules_dir}"; \
+      find /tmp/local_modules_temp -maxdepth 3 -name '*.py' -exec cp -v {} "${slicer_modules_dir}/" \; ; \
+      chown -R "${NB_UID}:${NB_GID}" "${slicer_modules_dir}"; \
+      echo "[local-modules] Done."; \
+    else \
+      echo "[local-modules] No .py module files found in LOCAL_MODULES_FOLDER, skipping."; \
+    fi; \
+    rm -rf /tmp/local_modules_temp
+
+# -------------------------
 # Configure dark themes for XFCE, code-server, and 3D Slicer
 # -------------------------
 # XFCE dark theme
@@ -375,11 +426,49 @@ COPY code-server-settings.json "${HOME}/.local/share/code-server/User/settings.j
 RUN chown -R "${NB_UID}:${NB_GID}" "${HOME}/.local/share/code-server"
 
 # 3D Slicer dark theme and fullscreen config
-RUN mkdir -p "${HOME}/.config/NA-MIC" "${HOME}/.config/slicer.org"
+RUN mkdir -p "${HOME}/.config/NA-MIC" "${HOME}/.config/slicer.org" \
+             /usr/local/share/jupyter_rad
+COPY scripts/slicer_splash.py /usr/local/share/jupyter_rad/slicer_splash.py
 COPY SlicerRC.py "${HOME}/.slicerrc.py"
 COPY Slicer.ini "${HOME}/.config/slicer.org/Slicer.ini"
 RUN chown -R "${NB_UID}:${NB_GID}" "${HOME}/.config/slicer.org" \
                                      "${HOME}/.config/NA-MIC"
+
+# Patch the HomeModule key in Slicer.ini so SlicerRC.py navigates there at startup.
+# SlicerRC.py reads Modules/HomeModule from userSettings() and calls selectModule().
+RUN if [ -n "${SLICER_DEFAULT_MODULE:-}" ]; then \
+      sed -i "s|^HomeModule=.*|HomeModule=${SLICER_DEFAULT_MODULE}|" \
+        "${HOME}/.config/slicer.org/Slicer.ini"; \
+      echo "[slicer-cfg] Default module set to: ${SLICER_DEFAULT_MODULE}"; \
+    fi
+
+# -------------------------
+# Pre-install Slicer Extensions Catalog extensions (if SLICER_EXTENSIONS is set)
+# Runs Slicer headlessly via xvfb-run so the extension manager can connect to
+# https://extensions.slicer.org and download/install the requested extensions.
+# The installed extension files land in ~/.config/slicer.org/... and their paths
+# are recorded in Slicer.ini (Modules/AdditionalPaths) by the extension manager.
+# -------------------------
+COPY scripts/install_slicer_extensions.py /tmp/install_slicer_extensions.py
+
+RUN set -eux; \
+    if [ -n "${SLICER_EXTENSIONS:-}" ]; then \
+      echo "[slicer-ext] Installing catalog extensions: ${SLICER_EXTENSIONS}"; \
+      HOME="/home/${NB_USER}" \
+        SLICER_EXTENSIONS="${SLICER_EXTENSIONS}" \
+        http_proxy="${http_proxy:-}" https_proxy="${https_proxy:-}" \
+        HTTP_PROXY="${HTTP_PROXY:-}" HTTPS_PROXY="${HTTPS_PROXY:-}" \
+        xvfb-run -a --server-args="-screen 0 1280x1024x24" \
+        /opt/Slicer/Slicer \
+          --no-splash \
+          --no-main-window \
+          --python-script /tmp/install_slicer_extensions.py; \
+      echo "[slicer-ext] Extension installation complete."; \
+      chown -R "${NB_UID}:${NB_GID}" "${HOME}/.config"; \
+    else \
+      echo "[slicer-ext] SLICER_EXTENSIONS not set, skipping."; \
+    fi; \
+    rm -f /tmp/install_slicer_extensions.py
 
 # -------------------------
 # Backup configs for restoration when volumes are mounted
@@ -389,7 +478,7 @@ RUN mkdir -p /tmp/config_backups && \
     cp "${HOME}/.config/slicer.org/Slicer.ini" /tmp/config_backups/ && \
     cp "${HOME}/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml" /tmp/config_backups/ && \
     cp "${HOME}/.config/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml" /tmp/config_backups/ && \
-    cp "${HOME}/.local/share/code-server/User/settings.json" /tmp/config_backups/code-server-settings.json && \
+    { [ "${INSTALL_VSCODE}" = "true" ] && cp "${HOME}/.local/share/code-server/User/settings.json" /tmp/config_backups/code-server-settings.json || true; } && \
     chmod -R 755 /tmp/config_backups
 
 # -------------------------

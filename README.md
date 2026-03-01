@@ -1,43 +1,69 @@
 # JupyterLab + PyTorch + 3D Slicer + VS Code Docker Image
 
-A comprehensive Docker image combining JupyterLab, PyTorch with CUDA support, 3D Slicer medical imaging platform, and VS Code in a browser-accessible environment with VNC desktop.
+A Docker image combining JupyterLab, PyTorch with CUDA support, 3D Slicer medical
+imaging platform, and (optionally) VS Code in a browser-accessible environment with
+a VNC desktop.
 
 ## Acknowledgements
 
 This project builds upon and integrates several excellent open-source projects:
 
-- **[jupyter-remote-desktop-proxy](https://github.com/jupyterhub/jupyter-remote-desktop-proxy)**: The foundation for providing VNC desktop access through Jupyter
+- **[jupyter-remote-desktop-proxy](https://github.com/jupyterhub/jupyter-remote-desktop-proxy)**: VNC desktop access through Jupyter
 - **[PyTorch Docker Images](https://hub.docker.com/r/pytorch/pytorch)**: Official PyTorch base images with CUDA support
 - **[3D Slicer](https://www.slicer.org/)**: Open-source medical image computing platform
 - **[code-server](https://github.com/coder/code-server)**: VS Code in the browser by Coder
 
-Special thanks to the JupyterHub, PyTorch, 3D Slicer, and VS Code communities for their outstanding work.
-
 ## Features
 
 - **PyTorch 2.3.1** with CUDA 12.1 and cuDNN 8 support
-- **JupyterLab 4.5+** with JupyterHub integration
-- **Python and R kernels** for Jupyter notebooks
+- **JupyterLab 4** with JupyterHub integration
+- **Python kernel** always included; **R kernel** optional (see build args)
 - **3D Slicer 5.10.0** medical imaging platform with dark theme
-- **VS Code** (code-server) in the browser with Python and Jupyter extensions
-- **XFCE4 Desktop** accessible via browser with dark theme
-- **Persistent authentication tokens** across container restarts
-- **Auto-start 3D Slicer** in fullscreen mode when VNC desktop opens
-- **Corporate proxy and certificate support**
+- **VS Code** (code-server) optional (see build args)
+- **XFCE4 Desktop** accessible via browser, dark theme, pure-black background
+- **Loading splash screen** shown while Slicer initialises; auto-dismisses when Slicer is ready and closes when Slicer exits
+- **Auto-start 3D Slicer** when the VNC desktop opens
+- **Slicer Extensions Catalog** support — bake in extensions at build time
+- **Local scripted modules** — bake in custom `.py` modules at build time
+- **Configurable default module** — Slicer navigates to a specified module on every start
+- **Corporate proxy and CA certificate support**
 - **GPU support** for PyTorch and CUDA workloads
 - **Common development tools**: vim, nano, git, tmux, htop, and more
 
+## Build Arguments Reference
+
+| Argument | Default | Description |
+|---|---|---|
+| `INSTALL_R` | `true` | Install R and IRkernel. Set `false` to skip (saves ~15 min). |
+| `INSTALL_VSCODE` | `true` | Install code-server and extensions. Set `false` to skip (saves ~8 min). |
+| `SLICER_EXTENSIONS` | `""` | Space- or comma-separated catalog extension names to pre-install. |
+| `SLICER_DEFAULT_MODULE` | `""` | Module to navigate to automatically on every Slicer start. |
+| `LOCAL_MODULES_FOLDER` | `local-modules` | Folder of `.py` scripted modules to bake into Slicer. |
+| `LOCAL_SLICER_FOLDER` | `""` | Use a pre-downloaded Slicer instead of downloading at build time. |
+| `SLICER_URL` | *(latest release)* | Override the Slicer download URL. |
+| `CERTS_FOLDER` | `./certs/` | Folder of `.crt`/`.pem` CA certificates to trust. |
+| `http_proxy` / `https_proxy` | `""` | Corporate proxy settings (also `HTTP_PROXY`, `HTTPS_PROXY`, `no_proxy`). |
+
 ## Building the Image
 
-### Basic Build
+### Fast Development Build
+
+Skip R and VS Code to cut build time significantly:
 
 ```bash
-docker build -t jupyter_rad:dev .
+docker build \
+  --build-arg INSTALL_R=false \
+  --build-arg INSTALL_VSCODE=false \
+  -t jupyter_rad:dev .
+```
+
+### Full Production Build
+
+```bash
+docker build -t jupyter_rad:latest .
 ```
 
 ### Build with Corporate Proxy
-
-If you're behind a corporate proxy, use these build arguments:
 
 ```bash
 docker build \
@@ -47,38 +73,98 @@ docker build \
   --build-arg HTTPS_PROXY=http://proxy.company.com:8080 \
   --build-arg no_proxy=localhost,127.0.0.1 \
   --build-arg NO_PROXY=localhost,127.0.0.1 \
-  -t jupyter_rad:dev .
+  -t jupyter_rad:latest .
 ```
 
 ### Build with Corporate Certificates
 
-If you need to add corporate CA certificates:
-
-1. Create a folder containing your `.crt` files (e.g., `./corporate-certs/`)
-2. Build with the `CERTS_FOLDER` argument:
+1. Place your `.crt` or `.pem` files in a folder (e.g. `./corporate-certs/`)
+2. Pass the folder at build time:
 
 ```bash
 docker build \
   --build-arg CERTS_FOLDER=./corporate-certs \
-  -t jupyter_rad:dev .
+  -t jupyter_rad:latest .
 ```
 
-### Build with Local 3D Slicer
+### Build with a Local 3D Slicer
 
-If you already have 3D Slicer downloaded locally and want to use it instead of downloading during build:
+If Slicer is already downloaded locally (avoids the large download):
 
-1. Extract your Slicer archive to a folder (e.g., `./local-slicer/Slicer-5.10.0-linux-amd64/`)
-2. Build with the `LOCAL_SLICER_FOLDER` argument:
+1. Extract the archive: `./local-slicer/Slicer-5.10.0-linux-amd64/`
+2. Pass the folder:
 
 ```bash
 docker build \
   --build-arg LOCAL_SLICER_FOLDER=./local-slicer \
-  -t jupyter_rad:dev .
+  -t jupyter_rad:latest .
 ```
 
-**Note**: The folder should contain the extracted Slicer directory (e.g., `Slicer-5.10.0-linux-amd64/`).
+### Pre-install Extensions from the Slicer Catalog
 
-### Combined: Proxy + Certificates + Local Slicer
+Bake in extensions from the [Slicer Extensions Catalog](https://extensions.slicer.org/)
+at build time. Look up the **exact catalog name** for each extension on
+https://extensions.slicer.org/ and provide them as a space- or comma-separated list:
+
+```bash
+# Replace with real extension names from https://extensions.slicer.org/
+docker build \
+  --build-arg SLICER_EXTENSIONS="MyExtension AnotherExtension" \
+  -t jupyter_rad:latest .
+```
+
+During the build Slicer runs headlessly via `xvfb-run`, calls
+`installExtensionFromServer()` for each name, and stores the extensions in
+`~/.config/slicer.org/` inside the image.  Their paths are recorded in `Slicer.ini`
+so they load on every subsequent start.
+
+> Extension names are **case-sensitive** and must match the catalog exactly (e.g.
+> `SlicerIGT`, not `slicerigt`). A wrong name is silently skipped. Network access
+> is required — combine with the proxy build-args if needed.
+
+### Set a Default Module at Slicer Startup
+
+Slicer will automatically navigate to the named module 500 ms after its main window
+opens. The example below uses `SegmentEditor`, a module that ships with every Slicer
+build:
+
+```bash
+docker build \
+  --build-arg SLICER_DEFAULT_MODULE=SegmentEditor \
+  -t jupyter_rad:latest .
+```
+
+The name must match the module **exactly** as shown in the Slicer Modules menu
+(case-sensitive). A typo is safe — Slicer logs a warning and opens at Welcome.
+
+> **Extension modules**: if the default module comes from a catalog extension, you must
+> also include that extension in `SLICER_EXTENSIONS` so it is installed at build time.
+> Referencing a module that isn’t installed has no effect.
+
+### Install Local Scripted Modules
+
+Drop custom `.py` scripted modules into `local-modules/` (always present in the repo)
+and build — they are picked up automatically:
+
+```bash
+cp MyModule.py local-modules/
+docker build -t jupyter_rad:latest .
+```
+
+Or point to a different folder:
+
+```bash
+docker build \
+  --build-arg LOCAL_MODULES_FOLDER=./my-modules \
+  -t jupyter_rad:latest .
+```
+
+Files are copied into `/opt/Slicer/lib/Slicer-*/qt-scripted-modules/` so Slicer
+discovers them at startup without any extra configuration.
+
+> Each `.py` file must define a class that inherits from `ScriptedLoadableModule`.
+
+### Full Combined Example
 
 ```bash
 docker build \
@@ -86,110 +172,141 @@ docker build \
   --build-arg https_proxy=http://proxy.company.com:8080 \
   --build-arg CERTS_FOLDER=./corporate-certs \
   --build-arg LOCAL_SLICER_FOLDER=./local-slicer \
-  -t jupyter_rad:dev .
+  --build-arg SLICER_EXTENSIONS="MyExtension AnotherExtension" \
+  --build-arg LOCAL_MODULES_FOLDER=./my-modules \
+  --build-arg SLICER_DEFAULT_MODULE=SegmentEditor \
+  -t jupyter_rad:latest .
 ```
 
 ## Running the Container
 
-### Basic Run
+### Basic
 
 ```bash
-docker run --rm -it -p 8888:8888 jupyter_rad:dev
+docker run --rm -it -p 8888:8888 jupyter_rad:latest
 ```
 
-### Full Example: GPU + Memory
+### With GPU and Shared Memory
 
 ```bash
 docker run --rm -it \
   --gpus all \
   --shm-size=2g \
   -p 8888:8888 \
-  jupyter_rad:dev
+  jupyter_rad:latest
 ```
 
-### Docker Run Flags Explained
+### Docker Run Flags
 
 | Flag | Purpose |
-|------|---------|
-| `--rm` | Automatically remove container when it stops |
-| `-it` | Interactive terminal (see logs, enable Ctrl+C) |
+|---|---|
+| `--rm` | Remove the container when it stops |
+| `-it` | Interactive terminal (logs + Ctrl-C) |
 | `--gpus all` | Enable all GPUs for CUDA workloads |
-| `--shm-size=2g` | Increase shared memory to 2GB (prevents Slicer crashes) |
-| `-p 8888:8888` | Expose JupyterLab port |
+| `--shm-size=2g` | Increase shared memory (prevents Slicer crashes) |
+| `-p 8888:8888` | Expose JupyterLab |
 
 ## Accessing the Services
 
-Access the services in your browser:
+The authentication token is printed when the container starts.
 
-- **JupyterLab**: http://localhost:8888/lab?token=YOUR_TOKEN
-- **VNC Desktop (3D Slicer)**: http://localhost:8888/desktop
-- **VS Code**: http://localhost:8888/vscode
+| Service | URL |
+|---|---|
+| JupyterLab | http://localhost:8888/lab?token=YOUR_TOKEN |
+| VNC Desktop | http://localhost:8888/desktop |
+| VS Code | http://localhost:8888/vscode *(only if `INSTALL_VSCODE=true`)* |
 
-The authentication token is displayed when the container starts.
+## Startup Sequence
+
+When the VNC desktop is opened:
+
+1. The X root window is painted solid black immediately.
+2. XFCE4 session starts (xfwm4, xfdesktop, panel).
+3. Once xfwm4 is ready, a **full-screen black loading splash** appears with a
+   progress bar and status messages.
+4. 3D Slicer launches in the background.
+5. The splash polls `wmctrl` until the 3D Slicer window is confirmed visible, then
+   waits a short render grace period and dismisses itself.
+6. Slicer remains open after the splash is gone — it is a loading screen, not an overlay.
+7. Slicer's window is focused via `wmctrl` after the splash exits.
+
+> **Fallback**: if the window never appears (e.g. Slicer crashes during startup), the
+> splash dismisses when the `SlicerApp-real` process exits or after 5 minutes.
+
+Splash activity is logged to `/tmp/slicer_splash.log` inside the container.
 
 ## JupyterHub Integration
 
-### Kubernetes JupyterHub Setup
+This image works with [JupyterHub on Kubernetes](https://z2jh.jupyter.org/).
+After spawning, users can access:
 
-This image is designed to work with [JupyterHub on Kubernetes](https://z2jh.jupyter.org/). Configure it in your `values.yaml` file.
-
-Once users spawn their server, they can access:
-
-- **JupyterLab**: Default interface at `/user/<username>/lab`
-- **VNC Desktop (3D Slicer)**: `/user/<username>/desktop`
+- **JupyterLab**: `/user/<username>/lab`
+- **VNC Desktop**: `/user/<username>/desktop`
 - **VS Code**: `/user/<username>/vscode`
-
-The 3D Slicer application will auto-start in the VNC desktop.
 
 ## User Configuration
 
-### Default User
-
-- **Username**: `jovyan`
-- **UID**: `1000`
-- **GID**: `100` (users group)
-- **Home**: `/home/jovyan`
-- **Sudo**: Passwordless sudo enabled
+| Setting | Value |
+|---|---|
+| Username | `jovyan` |
+| UID | `1000` |
+| GID | `100` (users group) |
+| Home | `/home/jovyan` |
+| Sudo | Passwordless |
 
 ### Pre-configured Features
 
 #### 3D Slicer
-- Auto-starts in fullscreen mode
+- Auto-starts when the VNC desktop opens
 - Dark theme pre-configured
 - WebEngine disabled (prevents container crashes)
-- Extensions can be installed manually
-- Full write access to `/opt/Slicer` directory
+- Full write access to `/opt/Slicer`
 
-#### VS Code (code-server)
+#### VS Code *(when `INSTALL_VSCODE=true`)*
 - Dark theme pre-configured
-- Python extension installed
-- Jupyter extension installed
-- Settings persisted in `~/.local/share/code-server`
+- Python and Jupyter extensions installed
+- Settings in `~/.local/share/code-server/`
 
 #### XFCE Desktop
-- Dark Adwaita theme
-- Dark background
+- Dark Adwaita theme, pure-black desktop background
 - 3D Slicer desktop shortcut
-
-
 
 ## Development
 
-### Modifying the Image
+### Fast Iteration
 
-1. Edit the `Dockerfile` or configuration files
-2. Rebuild: `docker build -t jupyter_rad:dev .`
-3. Test: `docker run --rm -it --shm-size=2g -p 8888:8888 jupyter_rad:dev`
+```bash
+# Build without R or VS Code
+docker build \
+  --build-arg INSTALL_R=false \
+  --build-arg INSTALL_VSCODE=false \
+  -t jupyter_rad:dev .
 
-### Key Configuration Files
+# Run
+docker run --rm -it --shm-size=2g -p 8888:8888 jupyter_rad:dev
+```
 
-- `Dockerfile`: Main build definition
-- `start.sh`: Container entrypoint script
-- `SlicerRC.py`: 3D Slicer startup configuration
-- `Slicer.ini`: Slicer preferences
-- `code-server-settings.json`: VS Code settings
-- `xfce4-*.xml`: Desktop environment themes
-- `jupyter_remote_desktop_proxy/share/xstartup`: VNC session startup
+### Key Files
+
+| File | Purpose |
+|---|---|
+| `Dockerfile` | Build definition |
+| `start.sh` | Container entrypoint |
+| `SlicerRC.py` | Slicer startup script (sets default module) |
+| `Slicer.ini` | Slicer preferences (HomeModule patched at build time) |
+| `scripts/slicer_splash.py` | Loading splash screen |
+| `scripts/install_slicer_extensions.py` | Headless extension installer |
+| `jupyter_remote_desktop_proxy/share/xstartup` | VNC session startup |
+| `local-modules/` | Drop `.py` scripted modules here to bake them in |
+| `code-server-settings.json` | VS Code settings |
+| `xfce4-desktop.xml` / `xfce4-xsettings.xml` | Desktop theme |
+
+### Debugging the Splash
+
+```bash
+# Read the splash log from a running container
+docker exec <container_id> cat /tmp/slicer_splash.log
+```
 
 ## License
 

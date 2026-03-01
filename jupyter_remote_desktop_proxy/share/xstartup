@@ -1,20 +1,62 @@
 #!/bin/sh
 cd "$HOME"
 
-# Start XFCE in the background
+# DISPLAY is set by the VNC server before it calls this script.
+XDISP="${DISPLAY:-:1}"
+
+# Keep screen black from the very first frame.
+xsetroot -solid black
+
+# ── XFCE desktop session ──────────────────────────────────────────────────────
 dbus-launch xfce4-session &
 
-# Wait longer for the desktop to fully initialize
-sleep 5
+# ── Wait for xfwm4 to be ready ───────────────────────────────────────────────
+# We MUST have a running WM before showing the splash.  A WM-managed window
+# with -fullscreen + -topmost is the only reliable way to stay above xfdesktop.
+# wmctrl -m exits 0 and prints the WM name once xfwm4 is managing the display.
+i=0
+while [ $i -lt 60 ]; do
+    if DISPLAY="$XDISP" wmctrl -m 2>/dev/null | grep -qi "xfwm4"; then
+        break
+    fi
+    sleep 0.5
+    i=$((i + 1))
+done
+echo "[$(date +%T)] xfwm4 ready after ${i} polls (${i}x0.5s)" >> /tmp/slicer_splash.log
 
-# Auto-start 3D Slicer if available
+# ── Loading splash ────────────────────────────────────────────────────────────
+# Started AFTER the WM is up so that -fullscreen and -topmost are enforced by
+# xfwm4 immediately.  No overrideredirect, no lift() loop needed.
+DISPLAY="$XDISP" /opt/conda/bin/python3 \
+    /usr/local/share/jupyter_rad/slicer_splash.py \
+    >> /tmp/slicer_splash.log 2>&1 &
+SPLASH_PID=$!
+
+# Give the splash a moment to map and go fullscreen before launching Slicer.
+sleep 2
+
+# ── 3D Slicer ─────────────────────────────────────────────────────────────────
 if [ -x /opt/Slicer/Slicer ]; then
     echo "Starting 3D Slicer..." > /tmp/slicer_autostart.log
-    DISPLAY=:1 /opt/Slicer/Slicer >> /tmp/slicer_autostart.log 2>&1 &
+    DISPLAY="$XDISP" /opt/Slicer/Slicer >> /tmp/slicer_autostart.log 2>&1 &
     echo "3D Slicer started with PID $!" >> /tmp/slicer_autostart.log
 else
     echo "Slicer executable not found at /opt/Slicer/Slicer" > /tmp/slicer_autostart.log
 fi
 
-# Keep the session alive
+# ── Wait for splash to finish, then focus Slicer ─────────────────────────────
+# When the splash exits via sys.exit(0), xfwm4 should auto-focus the next
+# window, but wmctrl -a is an explicit safety net.
+wait "$SPLASH_PID" 2>/dev/null
+echo "[$(date +%T)] splash exited, focusing Slicer" >> /tmp/slicer_splash.log
+(
+    i=0
+    while [ $i -lt 20 ]; do
+        DISPLAY="$XDISP" wmctrl -a "3D Slicer" 2>/dev/null && break
+        sleep 3
+        i=$((i + 1))
+    done
+) &
+
+# ── Keep the session alive ────────────────────────────────────────────────────
 wait
